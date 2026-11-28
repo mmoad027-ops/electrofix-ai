@@ -4,5 +4,6 @@ dist/
 .expo-web-check/
 .expo-android-check/
 .ghpages-check/
+.pwa-check/
 *.log
 .DS_Store

@@ -36,6 +36,9 @@ jobs:
       - name: Export web app
         run: npx expo export --platform web --output-dir dist
 
+      - name: Add PWA manifest, icons and service worker
+        run: node scripts/prepare-pwa.js dist
+
       - name: Disable Jekyll (underscore assets)
         run: touch dist/.nojekyll
 
