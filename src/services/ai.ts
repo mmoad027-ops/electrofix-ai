@@ -1,0 +1,292 @@
+import * as SecureStore from 'expo-secure-store';
+import { CONFIG } from '../config';
+import type {
+  AnalysisResult,
+  ComponentAnalysis,
+  ComponentCondition,
+  ComponentType,
+  Severity,
+  TapPoint,
+} from '../types';
+import {
+  ALLOWED_CONDITIONS,
+  ALLOWED_TYPES,
+  SYSTEM_INSTRUCTION,
+  buildPrompt,
+  buildTestPrompt,
+} from './prompts';
+
+const KEY_STORAGE = 'silk_gemini_api_key';
+const MODEL_STORAGE = 'silk_gemini_model';
+
+export class MissingApiKeyError extends Error {
+  constructor() {
+    super('لم يتم إدخال مفتاح Google Gemini بعد. افتح الإعدادات وأدخل المفتاح أولًا.');
+    this.name = 'MissingApiKeyError';
+  }
+}
+
+export class AiRequestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AiRequestError';
+  }
+}
+
+async function safeGet(key: string): Promise<string | null> {
+  try {
+    return await SecureStore.getItemAsync(key);
+  } catch {
+    return null;
+  }
+}
+
+async function safeSet(key: string, value: string): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(key, value);
+  } catch {
+    throw new AiRequestError('تعذّر حفظ الإعدادات على هذا الجهاز.');
+  }
+}
+
+async function safeDelete(key: string): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(key);
+  } catch {
+    // تجاهل: الحفظ غير متاح على بعض متصفحات الويب
+  }
+}
+
+export async function getApiKey(): Promise<string> {
+  const stored = (await safeGet(KEY_STORAGE))?.trim();
+  return stored || CONFIG.apiKey.trim();
+}
+
+export async function saveApiKey(key: string): Promise<void> {
+  const value = key.trim();
+  if (value) await safeSet(KEY_STORAGE, value);
+  else await safeDelete(KEY_STORAGE);
+}
+
+export async function getModel(): Promise<string> {
+  const stored = (await safeGet(MODEL_STORAGE))?.trim();
+  return stored || CONFIG.model;
+}
+
+export async function saveModel(model: string): Promise<void> {
+  await safeSet(MODEL_STORAGE, model);
+}
+
+export interface AnalyzeParams {
+  base64: string;
+  mode: 'board' | 'component';
+  device: string;
+  boardDescription: string;
+  point?: TapPoint;
+}
+
+function requestBody(text: string, withImageBase64?: string) {
+  const parts: Array<Record<string, unknown>> = [{ text }];
+  if (withImageBase64) {
+    parts.push({
+      inline_data: {
+        mime_type: 'image/jpeg',
+        data: withImageBase64,
+      },
+    });
+  }
+  return {
+    systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.2,
+      maxOutputTokens: 6144,
+    },
+  };
+}
+
+function cleanJsonText(raw: string): string {
+  let text = raw.trim();
+  if (text.startsWith('```')) {
+    text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  }
+  const first = text.indexOf('{');
+  const last = text.lastIndexOf('}');
+  if (first >= 0 && last > first) text = text.slice(first, last + 1);
+  return text;
+}
+
+function extractModelText(json: any): string {
+  const block = json?.candidates?.[0];
+  if (block?.promptFeedback?.blockReason) {
+    throw new AiRequestError('تم رفض الطلب من قِبل مزوّد الذكاء الاصطناعي. غيّر الصورة أو الوصف وحاول مجددًا.');
+  }
+  const parts = block?.content?.parts;
+  if (Array.isArray(parts)) {
+    const text = parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join('').trim();
+    if (text) return text;
+  }
+  throw new AiRequestError('لم يُرجع الذكاء الاصطناعي أي محتوى. حاول مرة أخرى.');
+}
+
+function asString(value: any, fallback = ''): string {
+  if (typeof value === 'string') return value.trim() || fallback;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return fallback;
+}
+
+function asStringArray(value: any): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((v) => asString(v))
+    .filter(Boolean)
+    .slice(0, 8);
+}
+
+function asConfidence(value: any, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function asSeverity(value: any): Severity {
+  return value === 'high' || value === 'medium' || value === 'low' ? value : 'medium';
+}
+
+function asType(value: any): ComponentType {
+  return ALLOWED_TYPES.includes(value) ? (value as ComponentType) : 'other';
+}
+
+function asCondition(value: any): ComponentCondition {
+  return ALLOWED_CONDITIONS.includes(value) ? (value as ComponentCondition) : 'unknown';
+}
+
+function normalizeComponent(raw: any, index: number): ComponentAnalysis {
+  const alt = raw?.bestAlternative ?? {};
+  return {
+    ref: asString(raw?.ref, `?${index + 1}`),
+    name: asString(raw?.name, 'قطعة غير محددة'),
+    type: asType(raw?.type),
+    value: asString(raw?.value, 'غير مقروء'),
+    condition: asCondition(raw?.condition),
+    confidence: asConfidence(raw?.confidence, 60),
+    function: asString(raw?.function, 'لم يتمكن النموذج من تحديد الوظيفة بدقة.'),
+    symptoms: asStringArray(raw?.symptoms),
+    cause: asString(raw?.cause, 'لم يتم تحديد تأثير التلف بدقة.'),
+    bestAlternative: {
+      name: asString(alt.name, 'بديل مكافئ'),
+      value: asString(alt.value, 'طابق المواصفات الأصلية'),
+      reason: asString(alt.reason, 'اختر بديلًا بنفس المواصفات الكهربائية.'),
+      notes: asString(alt.notes),
+    },
+    replacementSteps: asStringArray(raw?.replacementSteps),
+    safetyNote: asString(raw?.safetyNote),
+  };
+}
+
+function normalizeResult(raw: any, params: AnalyzeParams): AnalysisResult {
+  const components = Array.isArray(raw?.components)
+    ? raw.components.slice(0, 8).map(normalizeComponent)
+    : [];
+
+  const suspects = Array.isArray(raw?.suspects)
+    ? raw.suspects.slice(0, 8).map((s: any) => ({
+        ref: asString(s?.ref, 'غير معروف'),
+        location: asString(s?.location, 'موقع غير محدد'),
+        issue: asString(s?.issue, 'خلل مشبوه'),
+        severity: asSeverity(s?.severity),
+      }))
+    : [];
+
+  return {
+    mode: params.mode,
+    device: params.device,
+    boardDescription: params.boardDescription,
+    boardGuess: asString(raw?.boardGuess, 'نوع اللوحة غير محدد'),
+    summary: asString(raw?.summary, 'تعذّر تلخيص حالة اللوحة.'),
+    confidence: asConfidence(raw?.confidence, 60),
+    components,
+    suspects,
+    tips: asStringArray(raw?.tips),
+    safetyNote:
+      asString(raw?.safetyNote) ||
+      'افصل الكهرباء قبل الفحص أو اللحام، واستخدم مقياسًا متعددًا للتأكد من عدم وجود جهد متبقٍ.',
+  };
+}
+
+export async function analyzeImage(params: AnalyzeParams): Promise<AnalysisResult> {
+  const apiKey = await getApiKey();
+  if (!apiKey) throw new MissingApiKeyError();
+  if (!params.base64) {
+    throw new AiRequestError('تعذّرت قراءة بيانات الصورة. أعد التقاط الصورة وحاول مجددًا.');
+  }
+
+  const model = await getModel();
+  const url = `${CONFIG.apiBase}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        requestBody(buildPrompt(params), params.base64),
+      ),
+    });
+  } catch {
+    throw new AiRequestError('لا يوجد اتصال بالإنترنت أو تعذّر الوصول إلى خدمة Gemini.');
+  }
+
+  const rawText = await response.text();
+  let json: any;
+  try {
+    json = JSON.parse(rawText);
+  } catch {
+    throw new AiRequestError('استجابة غير مفهومة من الخادم. تحقق من المفتاح وحاول مجددًا.');
+  }
+
+  if (!response.ok) {
+    const message = asString(json?.error?.message, `فشل الطلب (${response.status}).`);
+    if (response.status === 400 && /api key|key/i.test(message)) {
+      throw new AiRequestError('مفتاح API غير صالح أو غير مفعّل. راجع الإعدادات.');
+    }
+    if (response.status === 429) {
+      throw new AiRequestError('تم تجاوز الحد المجاني حاليًا. انتظر قليلًا أو استخدم النموذج الأوفر.');
+    }
+    throw new AiRequestError(message);
+  }
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(cleanJsonText(extractModelText(json)));
+  } catch (error) {
+    if (error instanceof AiRequestError) throw error;
+    throw new AiRequestError('لم يُخرج النموذج نتيجة منظمة. حاول مجددًا بصورة أوضح.');
+  }
+
+  return normalizeResult(parsed, params);
+}
+
+export async function testConnection(): Promise<string> {
+  const apiKey = await getApiKey();
+  if (!apiKey) throw new MissingApiKeyError();
+  const model = await getModel();
+  const url = `${CONFIG.apiBase}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody(buildTestPrompt())),
+    });
+  } catch {
+    throw new AiRequestError('تعذّر الاتصال بالإنترنت.');
+  }
+
+  const json: any = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new AiRequestError(asString(json?.error?.message, `فشل الاتصال (${response.status}).`));
+  }
+  return `الاتصال يعمل مع النموذج ${model} ✅`;
+}

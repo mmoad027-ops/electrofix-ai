@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "سلك | مساعد صيانة اللوحات",
+    "slug": "electrofix-ai",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.silk.electrofix"
+    },
+    "android": {
+      "package": "com.silk.electrofix",
+      "permissions": ["CAMERA", "READ_MEDIA_IMAGES"]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "يحتاج تطبيق سلك إلى الكاميرا لتصوير اللوحة الإلكترونية.",
+          "photosPermission": "يحتاج تطبيق سلك إلى الوصول للصور لاختيار صورة لوحة جاهزة."
+        }
+      ]
+    ]
+  }
+}

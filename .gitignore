@@ -1,0 +1,8 @@
+node_modules/
+.expo/
+dist/
+.expo-web-check/
+.expo-android-check/
+.ghpages-check/
+*.log
+.DS_Store
