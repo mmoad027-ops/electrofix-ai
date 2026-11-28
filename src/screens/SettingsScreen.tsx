@@ -55,9 +55,14 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
 
   async function handleModelSelect(id: string) {
     setModel(id);
-    await saveModel(id);
-    setMessage(`تم اختيار النموذج: ${id}`);
-    setIsError(false);
+    try {
+      await saveModel(id);
+      setMessage(`تم اختيار النموذج: ${id}`);
+      setIsError(false);
+    } catch (error) {
+      setIsError(true);
+      setMessage(error instanceof Error ? error.message : 'تعذّر حفظ اختيار النموذج.');
+    }
   }
 
   async function handleTest() {
@@ -162,7 +167,7 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
       <Card>
         <SectionTitle number="٣" title="الخصوصية والبيانات" />
         <Text style={styles.paragraph}>
-          تُرسل الصورة ووصفك إلى Google فقط عند الضغط على زر التحليل، وتُستخدم لإنتاج التشخيص. التحليلات المحفوظة تبقى داخل جهازك ولا تُرسل لأي جهة أخرى.
+          تُرسل الصورة ووصفك إلى Google فقط عند الضغط على زر التحليل، وتُستخدم لإنتاج التشخيص. التحليلات المحفوظة تبقى داخل جهازك ولا تُرسل لأي جهة أخرى. على الهاتف يُحفظ المفتاح في تخزين آمن، وفي نسخة المتصفح أو التطبيق المثبّت يُحفظ داخل هذا المتصفح فقط.
         </Text>
         <Button label="حذف كل السجل" icon="trash-outline" variant="danger" onPress={handleClearHistory} />
       </Card>

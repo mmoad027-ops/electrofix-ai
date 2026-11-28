@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import { CONFIG } from '../config';
 import type {
   AnalysisResult,
@@ -33,7 +34,28 @@ export class AiRequestError extends Error {
   }
 }
 
+/**
+ * expo-secure-store يعمل على iOS وAndroid فقط. على الويب والتطبيق المثبّت (PWA)
+ * نستخدم localStorage التابع لنفس النطاق، وإلا سيفشل حفظ المفتاح دائمًا.
+ */
+function webStorage(): Storage | null {
+  if (Platform.OS !== 'web') return null;
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 async function safeGet(key: string): Promise<string | null> {
+  const storage = webStorage();
+  if (storage) {
+    try {
+      return storage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
   try {
     return await SecureStore.getItemAsync(key);
   } catch {
@@ -42,6 +64,15 @@ async function safeGet(key: string): Promise<string | null> {
 }
 
 async function safeSet(key: string, value: string): Promise<void> {
+  const storage = webStorage();
+  if (storage) {
+    try {
+      storage.setItem(key, value);
+      return;
+    } catch {
+      throw new AiRequestError('تعذّر حفظ المفتاح في المتصفح. تأكد من السماح بتخزين بيانات الموقع.');
+    }
+  }
   try {
     await SecureStore.setItemAsync(key, value);
   } catch {
@@ -50,10 +81,19 @@ async function safeSet(key: string, value: string): Promise<void> {
 }
 
 async function safeDelete(key: string): Promise<void> {
+  const storage = webStorage();
+  if (storage) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // تجاهل: قد يكون التخزين معطلاً في المتصفح
+    }
+    return;
+  }
   try {
     await SecureStore.deleteItemAsync(key);
   } catch {
-    // تجاهل: الحفظ غير متاح على بعض متصفحات الويب
+    // تجاهل: الحفظ غير متاح على بعض الأجهزة
   }
 }
 
