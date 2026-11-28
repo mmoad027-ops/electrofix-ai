@@ -3,7 +3,15 @@ import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, Vie
 import { Ionicons } from '@expo/vector-icons';
 import { AppHeader, Button, Card, Chip, SectionTitle } from '../components/ui';
 import { AI_MODELS } from '../config';
-import { getApiKey, getModel, saveApiKey, saveModel, testConnection } from '../services/ai';
+import {
+  AiRequestError,
+  diagnoseKey,
+  getApiKey,
+  getModel,
+  saveApiKey,
+  saveModel,
+  testConnection,
+} from '../services/ai';
 import { clearAllHistory } from '../services/storage';
 import { colors, radius, spacing } from '../theme';
 
@@ -21,6 +29,7 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
   const [model, setModel] = useState<string>(AI_MODELS[0].id);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [rawError, setRawError] = useState('');
   const [isError, setIsError] = useState(false);
 
   useEffect(() => {
@@ -40,6 +49,7 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
   async function handleSave() {
     setBusy(true);
     setMessage('');
+    setRawError('');
     try {
       await saveApiKey(key);
       setIsError(false);
@@ -58,6 +68,7 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
     try {
       await saveModel(id);
       setMessage(`تم اختيار النموذج: ${id}`);
+      setRawError('');
       setIsError(false);
     } catch (error) {
       setIsError(true);
@@ -73,6 +84,7 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
     }
     setBusy(true);
     setMessage('');
+    setRawError('');
     try {
       await saveApiKey(key);
       const ok = await testConnection();
@@ -82,6 +94,32 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
     } catch (error) {
       setIsError(true);
       setMessage(error instanceof Error ? error.message : 'فشل اختبار الاتصال.');
+      if (error instanceof AiRequestError && error.raw) setRawError(error.raw);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDiagnose() {
+    if (!key.trim()) {
+      setIsError(true);
+      setRawError('');
+      setMessage('أدخل المفتاح واحفظه أولًا.');
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    setRawError('');
+    try {
+      await saveApiKey(key);
+      const report = await diagnoseKey();
+      setIsError(false);
+      setMessage(report);
+      onSettingsChanged();
+    } catch (error) {
+      setIsError(true);
+      setMessage(error instanceof Error ? error.message : 'تعذّر تشخيص المفتاح.');
+      if (error instanceof AiRequestError && error.raw) setRawError(error.raw);
     } finally {
       setBusy(false);
     }
@@ -146,8 +184,21 @@ export function SettingsScreen({ onBack, onSettingsChanged, onHistoryCleared }: 
           <Button label="حفظ المفتاح" icon="save-outline" onPress={handleSave} loading={busy} style={styles.flex} />
           <Button label="اختبر الاتصال" icon="wifi-outline" variant="secondary" onPress={handleTest} disabled={busy} style={styles.flex} />
         </View>
+        <Button
+          label="شخّص المفتاح والنموذج"
+          icon="help-circle-outline"
+          variant="ghost"
+          onPress={handleDiagnose}
+          disabled={busy}
+          style={styles.diagnoseButton}
+        />
         {message ? (
           <Text style={[styles.message, isError && styles.messageError]}>{message}</Text>
+        ) : null}
+        {rawError ? (
+          <Text style={styles.rawError} selectable>
+            {rawError}
+          </Text>
         ) : null}
       </Card>
 
@@ -190,7 +241,12 @@ const styles = StyleSheet.create({
   eyeButton: { position: 'absolute', right: 12, top: 14 },
   actions: { flexDirection: 'row-reverse', gap: spacing.sm, marginTop: spacing.md },
   flex: { flex: 1 },
+  diagnoseButton: { marginTop: spacing.sm },
   message: { color: colors.success, fontSize: 12, marginTop: spacing.sm, textAlign: 'right', writingDirection: 'rtl' },
+  rawError: {
+    color: colors.faint, fontSize: 10, lineHeight: 15, marginTop: 8,
+    direction: 'ltr', textAlign: 'left',
+  },
   messageError: { color: colors.danger },
   chipsWrap: { flexDirection: 'row-reverse', flexWrap: 'wrap' },
   modelNote: { color: colors.muted, fontSize: 12, lineHeight: 19, marginTop: spacing.md, textAlign: 'right', writingDirection: 'rtl' },

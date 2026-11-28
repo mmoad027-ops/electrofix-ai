@@ -176,7 +176,7 @@ export function WorkspaceScreen({ session, onBack, onResult, onOpenSettings }: W
           <View style={styles.errorBox}>
             <Ionicons name="alert-circle-outline" size={19} color={colors.danger} />
             <Text style={styles.errorText}>{error}</Text>
-            {error.includes('مفتاح') ? (
+            {/مفتاح|النموذج|Google/.test(error) ? (
               <Button label="اذهب للإعدادات" variant="ghost" onPress={onOpenSettings} />
             ) : null}
           </View>

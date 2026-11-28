@@ -28,9 +28,13 @@ export class MissingApiKeyError extends Error {
 }
 
 export class AiRequestError extends Error {
-  constructor(message: string) {
+  /** النص الأصلي الذي أرسله Google، يظهر للمستخدم عند وجود خطأ غير متوقع. */
+  readonly raw?: string;
+
+  constructor(message: string, raw?: string) {
     super(message);
     this.name = 'AiRequestError';
+    if (raw) this.raw = raw;
   }
 }
 
@@ -254,6 +258,55 @@ function normalizeResult(raw: any, params: AnalyzeParams): AnalysisResult {
   };
 }
 
+/**
+ * يترجم خطأ Google إلى رسالة عربية دقيقة. لا نفترض أن أي خطأ 400 معناه "مفتاح غير صالح"؛
+ * فبعض الأخطاء تعني قيود الموقع أو خدمة غير مفعّلة أو نموذج غير متاح.
+ */
+function apiError(status: number, json: any): AiRequestError {
+  const error = json?.error ?? {};
+  const raw = asString(error.message, `فشل الطلب (${status}).`);
+  const details = Array.isArray(error.details) ? error.details : [];
+  const reason = asString(
+    error.reason || details.find((d: any) => typeof d?.reason === 'string')?.reason,
+  );
+  const text = raw.toLowerCase();
+
+  if (reason === 'API_KEY_INVALID' || /api key not valid|invalid api key/.test(text)) {
+    return new AiRequestError(
+      'مفتاح API غير صالح. انسخ المفتاح كاملًا من Google AI Studio وأعد لصقه في الإعدادات.',
+      raw,
+    );
+  }
+  if (reason === 'API_KEY_HTTP_REFERRER_BLOCKED' || /referrer|referer/.test(text)) {
+    return new AiRequestError(
+      'المفتاح مقيّد بمواقع أخرى. في Google Cloud افتح المفتاح وامسح قيود HTTP referrers ثم أعد المحاولة.',
+      raw,
+    );
+  }
+  if (
+    /permission denied|api not enabled|service disabled|not enabled|suspended/.test(text) ||
+    status === 403
+  ) {
+    return new AiRequestError(
+      'خدمة Gemini غير مفعّلة لهذا المفتاح. فعّل Generative Language API في مشروع Google Cloud ثم جرّب مجددًا.',
+      raw,
+    );
+  }
+  if (reason === 'RESOURCE_EXHAUSTED' || status === 429 || /quota|rate limit/i.test(raw)) {
+    return new AiRequestError(
+      'تم تجاوز الحد المجاني حاليًا. انتظر قليلًا أو اختر النموذج الأوفر من الإعدادات.',
+      raw,
+    );
+  }
+  if (status === 404 || /not found|does not exist/.test(text)) {
+    return new AiRequestError(
+      'النموذج المختار غير متاح لحسابك. جرّب النموذج الأسرع والأوفر من الإعدادات.',
+      raw,
+    );
+  }
+  return new AiRequestError(`خطأ من Google: ${raw}`, raw);
+}
+
 export async function analyzeImage(params: AnalyzeParams): Promise<AnalysisResult> {
   const apiKey = await getApiKey();
   if (!apiKey) throw new MissingApiKeyError();
@@ -285,16 +338,7 @@ export async function analyzeImage(params: AnalyzeParams): Promise<AnalysisResul
     throw new AiRequestError('استجابة غير مفهومة من الخادم. تحقق من المفتاح وحاول مجددًا.');
   }
 
-  if (!response.ok) {
-    const message = asString(json?.error?.message, `فشل الطلب (${response.status}).`);
-    if (response.status === 400 && /api key|key/i.test(message)) {
-      throw new AiRequestError('مفتاح API غير صالح أو غير مفعّل. راجع الإعدادات.');
-    }
-    if (response.status === 429) {
-      throw new AiRequestError('تم تجاوز الحد المجاني حاليًا. انتظر قليلًا أو استخدم النموذج الأوفر.');
-    }
-    throw new AiRequestError(message);
-  }
+  if (!response.ok) throw apiError(response.status, json);
 
   let parsed: any;
   try {
@@ -325,8 +369,33 @@ export async function testConnection(): Promise<string> {
   }
 
   const json: any = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new AiRequestError(asString(json?.error?.message, `فشل الاتصال (${response.status}).`));
-  }
+  if (!response.ok) throw apiError(response.status, json);
   return `الاتصال يعمل مع النموذج ${model} ✅`;
+}
+
+/** يفحص المفتاح وقائمة النماذج المتاحة لحساب المستخدم دون إرسال صورة. */
+export async function diagnoseKey(): Promise<string> {
+  const apiKey = await getApiKey();
+  if (!apiKey) throw new MissingApiKeyError();
+
+  const url = `${CONFIG.apiBase}/models?pageSize=100&key=${encodeURIComponent(apiKey)}`;
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    throw new AiRequestError('تعذّر الاتصال بالإنترنت.');
+  }
+
+  const json: any = await response.json().catch(() => null);
+  if (!response.ok) throw apiError(response.status, json);
+
+  const model = await getModel();
+  const ids: string[] = Array.isArray(json?.models)
+    ? json.models.map((item: any) => asString(item?.name).replace(/^models\//, '')).filter(Boolean)
+    : [];
+
+  if (ids.includes(model)) {
+    return `المفتاح صالح ✅ والنموذج ${model} متاح لحسابك.`;
+  }
+  return `المفتاح صالح ✅ لكن النموذج ${model} غير متاح لحسابك. جرّب النموذج الأسرع والأوفر من الإعدادات.`;
 }
