@@ -47,7 +47,8 @@ export function WorkspaceScreen({ session, onBack, onResult, onOpenSettings }: W
   }, [boxWidth, session.image]);
 
   function handlePress(x: number, y: number) {
-    if (!fit.width || !fit.height) return;
+    // بعض المتصفحات أو النقرات البرمجية قد لا ترسل إحداثيات صالحة؛ نتجاهلها بدل عرض NaN.
+    if (!fit.width || !fit.height || !Number.isFinite(x) || !Number.isFinite(y)) return;
     const px = (x - fit.offsetX) / fit.width;
     const py = (y - fit.offsetY) / fit.height;
     if (px < 0 || px > 1 || py < 0 || py > 1) return;
